@@ -10,4 +10,4 @@ for /f "usebackq delims=" %%i in (`powershell -NoProfile -Command "(Get-NetIPAdd
 echo  (휴대폰이 같은 와이파이에 있어야 해요. 밖에서는 Tailscale 주소 100.x.x.x 를 쓰세요)
 echo  처음 실행 때 Windows 방화벽 창이 뜨면 "허용"을 눌러주세요.
 echo.
-.venv\Scripts\python -m streamlit run app.py
+.venv\Scripts\python -m streamlit run app.py --server.address 0.0.0.0 --server.port 8501
