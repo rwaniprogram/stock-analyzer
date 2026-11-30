@@ -190,6 +190,13 @@ def fetch_fundamentals(yf_ticker: str) -> dict:
             "op_margin": info.get("operatingMargins"),
             "currency": info.get("currency"),
         })
+        # PER·PBR이 비어 있으면 주가 / EPS, 주가 / BPS 로 직접 계산 (국내 종목은 자주 비어 있음)
+        price = info.get("currentPrice") or info.get("regularMarketPrice") or info.get("previousClose")
+        eps, bps = info.get("trailingEps"), info.get("bookValue")
+        if not res["per"] and price and eps:
+            res["per"] = price / eps if eps > 0 else -1.0  # 음수 = 적자
+        if not res["pbr"] and price and bps and bps > 0:
+            res["pbr"] = price / bps
         for attr, key in (("income_stmt", "op_income_annual"), ("quarterly_income_stmt", "op_income_quarterly")):
             try:
                 stmt = getattr(tk, attr)
