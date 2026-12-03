@@ -11,11 +11,13 @@ import streamlit as st
 import config
 from analyzer import data as D
 from analyzer import intraday as I
+from analyzer import journal as J
 from analyzer import model as M
+from analyzer import strategy as S
 from analyzer import pipeline as P
 
-st.set_page_config(page_title="주식 매수·매도 판단", page_icon="📈", layout="centered")
-UP, DOWN = "#d62728", "#1f77b4"  # 한국식: 상승 빨강, 하락 파랑
+st.set_page_config(page_title="주식 매매 판단", page_icon="📈", layout="centered")
+UP, DOWN = "#f04452", "#3182f6"  # 한국식: 상승 빨강, 하락 파랑
 KST, NY = ZoneInfo("Asia/Seoul"), ZoneInfo("America/New_York")
 
 
@@ -112,18 +114,26 @@ auto_refresh()
 prices, results, quotes_file, news = load_all(mtimes())
 
 st.markdown("""<style>
-.block-container{padding-top:2rem;padding-left:1rem;padding-right:1rem;max-width:760px}
-.card{border-radius:14px;padding:14px 16px;margin:6px 0;border:1px solid rgba(128,128,128,.25)}
-.verdict{font-size:2rem;font-weight:800;line-height:1.1}
-.small{font-size:.85rem;opacity:.75}
-.tile{border-radius:12px;padding:10px 12px;border:1px solid rgba(128,128,128,.25);text-align:center;height:100%}
-.tile .h{font-size:.8rem;opacity:.7}.tile .v{font-size:1.35rem;font-weight:700}.tile .s{font-size:.78rem;opacity:.75}
-@media (max-width:640px){[data-testid="stHorizontalBlock"]{flex-wrap:nowrap !important;gap:.4rem !important}
- [data-testid="stHorizontalBlock"]>[data-testid="stColumn"]{min-width:0 !important;width:auto !important;flex:1 1 0 !important}
- .tile .v{font-size:1.1rem}.verdict{font-size:1.7rem}}
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;800&display=swap');
+html, body, [class*="css"], .stMarkdown, button, input {font-family:'Noto Sans KR',sans-serif}
+.block-container{padding-top:3.2rem;padding-left:1rem;padding-right:1rem;max-width:720px}
+.nm{font-size:1.35rem;font-weight:800;letter-spacing:-.02em}.cd{font-size:.85rem;color:#8b95a1;margin-left:6px}
+.px{font-size:2.1rem;font-weight:800;letter-spacing:-.03em;line-height:1.15}
+.chg{font-size:.95rem;font-weight:600}.muted{color:#8b95a1;font-size:.82rem}
+.card{background:var(--secondary-background-color,#f9fafb);border-radius:16px;padding:16px 18px;margin:10px 0}
+.ct{font-size:.86rem;color:#6b7684;font-weight:600;margin-bottom:8px}
+.badge{display:inline-block;font-size:1.5rem;font-weight:800;color:#fff;border-radius:12px;padding:6px 18px;margin-right:10px}
+.line{font-size:1.02rem;font-weight:600;line-height:1.5;margin-top:10px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.cell{background:var(--background-color,#fff);border-radius:12px;padding:10px 12px}
+.cell .k{font-size:.8rem;color:#6b7684}.cell .v{font-size:1.25rem;font-weight:800;letter-spacing:-.02em}.cell .s{font-size:.78rem}
+.big{font-size:2.3rem;font-weight:800;letter-spacing:-.03em}
+.bar{height:10px;border-radius:5px;background:#e5e8eb;overflow:hidden;margin:6px 0 10px}
+.bar>div{height:100%;border-radius:5px}
+.rs{margin:0;padding-left:1.1em;line-height:1.7}
+.row{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(128,128,128,.12);font-size:.92rem}
+.row:last-child{border-bottom:none}
 </style>""", unsafe_allow_html=True)
-st.markdown("### 📈 주식 매수·매도 판단")
-
 if not results or not prices:
     if DATA_URL:
         st.info("아직 첫 데이터 갱신이 끝나지 않았어요. 잠시 뒤 다시 열어주세요.")
@@ -210,150 +220,262 @@ def signals(code, market):
     return ver, p1, p5, p20
 
 
-# ---------------------------------------------------------------- 시장 요약
-cols = st.columns(3)
-for col, (name, tk) in zip(cols, config.INDICES.items()):
-    price, chg, _ = quote(tk, prices["indices"].get(name))
-    if price is None:
-        continue
-    col.markdown(f"<div class='tile'><div class='h'>{name}</div><div class='v'>{price:,.0f}</div>"
-                 f"<div class='s' style='color:{color(chg)}'>{arrow(chg)} {abs(chg) * 100:.2f}%</div></div>",
-                 unsafe_allow_html=True)
-
-# ---------------------------------------------------------------- 종목 목록
-st.write("")
-group = st.segmented_control("보기", ["관심 종목", "국내", "미국"], default="관심 종목",
-                             label_visibility="collapsed") or "관심 종목"
-sub = uni[uni["watch"]] if group == "관심 종목" else uni[uni.market.isin(["KOSPI", "KOSDAQ"])] if group == "국내" else uni[uni.market == "NASDAQ"]
-
-rows = []
-for r in sub.itertuples():
-    ver, p1, _, _ = signals(r.code, r.market)
-    price, chg, _ = quote(r.yf_ticker, prices["prices"].get(r.code))
-    r1 = float(nd.loc[r.code, "r_close"]) if r.code in nd.index else None
-    rows.append({"code": r.code, "종목": r.name, "의견": ver["label"],
-                 "다음날": f"{arrow(r1)}{abs(r1) * 100:.1f}% ({p1 * 100:.0f}%)" if r1 is not None else "-",
-                 "현재가": money(price, r.market),
-                 "오늘": f"{arrow(chg)}{abs(chg) * 100:.1f}%" if chg is not None else "-",
-                 "_score": ver["score"]})
-tbl = pd.DataFrame(rows)
-if tbl.empty:
-    st.info("종목이 없어요. config.py 의 관심 종목을 확인하세요.")
-    st.stop()
-tbl = tbl.sort_values("_score", ascending=False).reset_index(drop=True)
+# ---------------------------------------------------------------- 화면
+plans = results.get("plans", {})
+ACTION_COLOR = {"매수": UP, "관망": "#8b95a1", "매도": DOWN}
 
 
-def style_row(row):
-    c = {"적극 매수": UP, "매수": UP, "매도": DOWN, "적극 매도": DOWN}.get(row["의견"], "#888")
-    return [f"color:{c};font-weight:700" if k == "의견" else "" for k in row.index]
+def won(x, market, sign=False):
+    if x is None or pd.isna(x):
+        return "-"
+    if market == "NASDAQ":
+        return f"{'+' if sign and x > 0 else ''}${x:,.2f}"
+    return f"{'+' if sign and x > 0 else ''}{x:,.0f}원"
 
 
-ev = st.dataframe(tbl.drop(columns=["code", "_score"]).style.apply(style_row, axis=1), hide_index=True,
-                  width="stretch", on_select="rerun", selection_mode="single-row",
-                  height=min(36 * (len(tbl) + 1) + 4, 420))
-st.caption("종목을 누르면 아래에 자세히 나와요. '다음날' 괄호 안은 상승 확률이에요.")
+def stock_label(r):
+    return f"{'★ ' if r.watch else ''}{r.name} · {r.code}"
 
-sel = ev.selection.rows[0] if ev and ev.selection.rows else 0
-code = tbl.loc[sel, "code"]
-r = next(x for x in uni.itertuples() if x.code == code)
 
-# ---------------------------------------------------------------- 종목 상세
-st.divider()
-ver, p1, p5, p20 = signals(code, r.market)
-df = prices["prices"][code]
-price, chg, qtime = quote(r.yf_ticker, df)
-st.markdown(f"#### {r.name} <span class='small'>{r.code} · {r.market}</span>", unsafe_allow_html=True)
-st.markdown(f"<span style='font-size:1.5rem;font-weight:700'>{money(price, r.market)}</span> "
-            f"<span style='color:{color(chg)}'>{arrow(chg)} {abs(chg) * 100:.2f}%</span>", unsafe_allow_html=True)
+codes = [r.code for r in uni.itertuples()]
+labels = {r.code: stock_label(r) for r in uni.itertuples()}
+if "code" not in st.session_state or st.session_state["code"] not in codes:
+    st.session_state["code"] = next((r.code for r in uni.itertuples() if r.watch), codes[0])
 
-bar = int((ver["score"] + 100) / 2)
-st.markdown(f"""<div class='card'>
-<div class='small'>종합 의견</div>
-<div class='verdict' style='color:{ver['color']}'>{ver['label']}</div>
-<div style='height:8px;border-radius:4px;margin:10px 0 6px;background:linear-gradient(90deg,{DOWN},#ccc,{UP});position:relative'>
-<div style='position:absolute;left:calc({bar}% - 6px);top:-4px;width:12px;height:16px;border-radius:3px;background:#222;border:2px solid #fff'></div></div>
-<div class='small' style='display:flex;justify-content:space-between'><span>매도</span><span>관망</span><span>매수</span></div>
-<div style='margin-top:8px'>{'<br>'.join('· ' + x for x in ver['reasons'])}</div>
-</div>""", unsafe_allow_html=True)
+tab_stock, tab_list, tab_log = st.tabs(["종목", "관심·전체 종목", "예측 기록"])
 
-# 예측 타일 3개: 1시간 / 내일 / 1주
-with st.spinner("장중 1시간 예측 계산 중..."):
-    nh = next_hour(r.yf_ticker)
-last_date = df.index[-1]
-tiles = []
-if nh:
-    tiles.append(("다음 1시간", nh["exp_ret"], nh["prob_up"], f"적중률 {nh['accuracy'] * 100:.0f}%"))
-else:
-    tiles.append(("다음 1시간", None, None, "장중 데이터 없음"))
-if code in nd.index:
-    row = nd.loc[code]
-    bt1 = results["backtests"].get(("US" if r.market == "NASDAQ" else "KR", 1)) or {}
-    tiles.append((f"{day_label(next_bday(row['date']))} 종가", row["r_close"], row["p_close"],
-                  f"적중률 {bt1['accuracy'] * 100:.0f}%" if bt1 else "다음 거래일"))
-if p5:
-    bt5 = results["backtests"].get(("US" if r.market == "NASDAQ" else "KR", 5)) or {}
-    tiles.append(("1주일 뒤", p5["exp_ret"], p5["prob_final"], f"적중률 {bt5['accuracy'] * 100:.0f}%" if bt5 else "5거래일"))
-tc = st.columns(len(tiles))
-for col, (h, rr, pp, s) in zip(tc, tiles):
-    if rr is None:
-        col.markdown(f"<div class='tile'><div class='h'>{h}</div><div class='v'>-</div><div class='s'>{s}</div></div>",
-                     unsafe_allow_html=True)
-        continue
-    col.markdown(f"<div class='tile'><div class='h'>{h}</div><div class='v' style='color:{color(rr)}'>{arrow(rr)} {abs(rr) * 100:.1f}%</div>"
-                 f"<div class='s'>상승확률 {pp * 100:.0f}%<br>{s}</div></div>", unsafe_allow_html=True)
-if code in nd.index and "p_open" in nd.columns and not pd.isna(nd.loc[code, "p_open"]):
-    ro, po = nd.loc[code, "r_open"], nd.loc[code, "p_open"]
-    st.caption(f"{day_label(next_bday(nd.loc[code, 'date']))} 시초가 예상: {arrow(ro)} {abs(ro) * 100:.1f}% (상승확률 {po * 100:.0f}%) · {nd_note}")
-
-# 차트: 최근 3개월 + 앞으로 5일 예상
-c = df["Close"].tail(65)
-fig = go.Figure()
-fig.add_trace(go.Scatter(x=c.index, y=c.values, mode="lines", line=dict(color="#444", width=2), name="종가"))
-if price is not None and qtime is not None and pd.Timestamp(qtime).date() > c.index[-1].date():
-    c = pd.concat([c, pd.Series([price], index=[pd.Timestamp(pd.Timestamp(qtime).date())])])
-    fig.add_trace(go.Scatter(x=c.index[-2:], y=c.values[-2:], mode="lines", line=dict(color="#444", width=2, dash="dot"), name="오늘(실시간)"))
-if p5:
-    fut = pd.bdate_range(c.index[-1], periods=6)
-    base = c.iloc[-1]
-    mid = [base * (1 + p5["exp_ret"] * i / 5) for i in range(6)]
-    lo = [base * (1 + p5["ret_lo"] * i / 5) for i in range(6)]
-    hi = [base * (1 + p5["ret_hi"] * i / 5) for i in range(6)]
-    fig.add_trace(go.Scatter(x=list(fut) + list(fut[::-1]), y=hi + lo[::-1], fill="toself", mode="lines",
-                             line=dict(width=0), fillcolor="rgba(255,165,0,.18)", name="예상 범위", hoverinfo="skip"))
-    fig.add_trace(go.Scatter(x=fut, y=mid, mode="lines", line=dict(color="orange", dash="dash", width=2), name="예상"))
-fig.update_layout(height=280, margin=dict(l=0, r=0, t=10, b=0), showlegend=False,
-                  xaxis=dict(fixedrange=True), yaxis=dict(fixedrange=True, side="right"))
-st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
-
-with st.expander("근거 자세히 보기"):
-    f = results["funds"].get(code, {})
-    a = results["analysis"].get(code, {})
-    t = a.get("trend", {})
-    per = f"{f['per']:.1f}" if f.get("per") and f["per"] > 0 else ("적자" if f.get("per") else "-")
-    pbr = f"{f['pbr']:.2f}" if f.get("pbr") else "-"
-    st.markdown(f"- 차트: **{t.get('trend', '-')}**, {t.get('macd_text', '')}, RSI {t.get('rsi', 0):.0f} ({t.get('rsi_text', '')})\n"
-                f"- 수익률: 1개월 {pct(t.get('ret_1m'))}, 3개월 {pct(t.get('ret_3m'))}, 1년 {pct(t.get('ret_1y'))}\n"
-                f"- PER {per} · PBR {pbr} · 최근 영업이익 증감 {pct(f.get('op_growth'))}")
-    s20 = a.get("similar", {}).get(20)
-    if s20:
-        st.markdown(f"- 지금과 비슷했던 과거 {s20['n']}번: 1달 뒤 {s20['up_ratio'] * 100:.0f}%가 올랐고 평균 {pct(s20['mean_ret'])}")
-    st.markdown("**최근 뉴스·공시**")
-    for it in news.get(code, [])[:6]:
-        mood = "🔴" if it["score"] > 0 else "🔵" if it["score"] < 0 else "⚪"
-        st.markdown(f"{mood} [{it['title']}]({it['link']})")
-
-with st.expander("모델 적중률 (최근 1년 검증)"):
-    rows = []
-    names = {1: "내일 종가", "1open": "내일 시초가", 5: "1주일", 20: "1달"}
-    for (grp, h), s in sorted(results["backtests"].items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
-        if not s:
+# ======================================================== 관심·전체 종목 (토스 목록 스타일)
+with tab_list:
+    cells = []
+    for name, tk in config.INDICES.items():
+        price, chg, _ = quote(tk, prices["indices"].get(name))
+        if price is None:
             continue
-        rows.append({"시장": "국내" if grp == "KR" else "미국", "예측": names.get(h, h),
-                     "적중률": f"{s['accuracy'] * 100:.1f}%",
-                     "확신할 때": f"{s['confident_accuracy'] * 100:.1f}%" if s.get("confident_accuracy") else "-",
-                     "기준선": f"{max(s['base_up_rate'], 1 - s['base_up_rate']) * 100:.1f}%"})
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-    st.caption("기준선 = 무조건 많이 나온 쪽(상승 또는 하락)만 찍었을 때의 적중률. '확신할 때' = 상승확률 60% 이상 또는 40% 이하일 때.")
+        cells.append(f"<div class='cell' style='flex:1'><div class='k'>{name}</div><div style='font-weight:800'>{price:,.2f}</div>"
+                     f"<div class='chg' style='color:{color(chg)};font-size:.85rem'>{arrow(chg)} {abs(chg) * 100:.2f}%</div></div>")
+    st.markdown("<div class='card' style='display:flex;gap:8px;padding:10px'>" + "".join(cells) + "</div>",
+                unsafe_allow_html=True)
+    group = st.segmented_control("보기", ["관심 종목", "국내", "미국"], default="관심 종목",
+                                 label_visibility="collapsed", key="grp") or "관심 종목"
+    sub = uni[uni["watch"]] if group == "관심 종목" else uni[uni.market.isin(["KOSPI", "KOSDAQ"])] \
+        if group == "국내" else uni[uni.market == "NASDAQ"]
+    rows = []
+    for r in sub.itertuples():
+        pl = plans.get(r.code, {})
+        price, chg, _ = quote(r.yf_ticker, prices["prices"].get(r.code))
+        rows.append({"code": r.code, "종목": r.name, "현재가": money(price, r.market),
+                     "등락": f"{arrow(chg)}{abs(chg) * 100:.2f}%" if chg is not None else "-",
+                     "판단": pl.get("action", "-"),
+                     "성공확률": f"{pl['prob']['p2'] * 100:.0f}%" if pl.get("prob", {}).get("p2") is not None else "-"})
+    tbl = pd.DataFrame(rows)
+    if not tbl.empty:
+        order = {"매수": 0, "관망": 1, "매도": 2}
+        tbl = tbl.sort_values("판단", key=lambda s: s.map(order).fillna(3)).reset_index(drop=True)
+
+        def style_row(row):
+            c = ACTION_COLOR.get(row["판단"], "#8b95a1")
+            ch = UP if str(row["등락"]).startswith("▲") else DOWN if str(row["등락"]).startswith("▼") else "#333"
+            return [f"color:{c};font-weight:700" if k == "판단" else f"color:{ch}" if k == "등락" else "" for k in row.index]
+
+        ev = st.dataframe(tbl.drop(columns=["code"]).style.apply(style_row, axis=1), hide_index=True,
+                          width="stretch", on_select="rerun", selection_mode="single-row", key="list",
+                          height=min(36 * (len(tbl) + 1) + 4, 560))
+        sel_now = (group, tuple(ev.selection.rows)) if ev else None
+        if ev and ev.selection.rows and st.session_state.get("_last_sel") != sel_now:
+            st.session_state["_last_sel"] = sel_now
+            picked = tbl.loc[ev.selection.rows[0], "code"]
+            if picked != st.session_state["code"]:
+                st.session_state["code"] = picked
+                st.session_state["pick"] = labels[picked]
+                st.rerun()
+        st.caption("종목을 누르면 '종목' 탭에 자세히 나와요.")
+
+# ======================================================== 종목 (네이버증권 종목 화면 스타일)
+with tab_stock:
+    opts = list(labels.values())
+    if st.session_state.get("pick") not in opts:
+        st.session_state["pick"] = labels[st.session_state["code"]]
+    choice = st.selectbox("종목 검색", opts, key="pick", label_visibility="collapsed")
+    code = next(c for c, l in labels.items() if l == choice)
+    st.session_state["code"] = code
+    r = next(x for x in uni.itertuples() if x.code == code)
+    df = prices["prices"][code]
+    pl = plans.get(code)
+    price, chg, qtime = quote(r.yf_ticker, df)
+    prev = price / (1 + chg) if price and chg is not None else None
+
+    # --- 이름·현재가
+    st.markdown(f"<span class='nm'>{r.name}</span><span class='cd'>{r.code} · {r.market}</span>", unsafe_allow_html=True)
+    diff = price - prev if prev else 0
+    st.markdown(f"<div class='px'>{won(price, r.market)}</div>"
+                f"<div class='chg' style='color:{color(chg or 0)}'>전일대비 {arrow(chg or 0)} {won(abs(diff), r.market)} "
+                f"({(chg or 0) * 100:+.2f}%)</div>", unsafe_allow_html=True)
+
+    if not pl:
+        st.info("이 종목은 아직 매매 판단 데이터가 없어요. 다음 전체 갱신 때 계산돼요.")
+    else:
+        lv = S.levels(df, r.market, price)  # 실시간 가격 기준으로 매매가 재계산
+        act = pl["action"]
+        ac = ACTION_COLOR[act]
+
+        # 1. 액션
+        st.markdown(f"""<div class='card'><div class='ct'>지금 판단 · 기준일 {pl['as_of']}</div>
+<span class='badge' style='background:{ac}'>{act}</span><span class='muted'>종합 {pl['score']:.0f}점 / 100</span>
+<div class='line'>{pl['line']}</div></div>""", unsafe_allow_html=True)
+
+        # 2. 매수가·매도가
+        def pc(x):
+            v = x / lv["current"] - 1
+            return f"<span style='color:{color(v)}'>현재가 대비 {v * 100:+.1f}%</span>"
+        head = "매수한다면" if act != "매도" else "보유 중이라면 (매도 기준)"
+        st.markdown(f"""<div class='card'><div class='ct'>{head}</div><div class='grid'>
+<div class='cell'><div class='k'>권장 매수가</div><div class='v'>{won(lv['entry'], r.market)} 이하</div><div class='s'>{pc(lv['entry'])}</div></div>
+<div class='cell'><div class='k'>손절가</div><div class='v' style='color:{DOWN}'>{won(lv['stop'], r.market)}</div><div class='s'>매수가 대비 {(lv['stop'] / lv['entry'] - 1) * 100:+.1f}%</div></div>
+<div class='cell'><div class='k'>1차 목표 매도가</div><div class='v' style='color:{UP}'>{won(lv['target1'], r.market)}</div><div class='s'>매수가 대비 {(lv['target1'] / lv['entry'] - 1) * 100:+.1f}%</div></div>
+<div class='cell'><div class='k'>기본 목표 매도가</div><div class='v' style='color:{UP}'>{won(lv['target2'], r.market)}</div><div class='s'>매수가 대비 {(lv['target2'] / lv['entry'] - 1) * 100:+.1f}%</div></div>
+</div><div class='muted' style='margin-top:8px'>손절폭은 최근 변동폭(ATR)의 2.5배(최대 12%), 목표가는 손절폭의 1배·2배예요.</div></div>""",
+                    unsafe_allow_html=True)
+
+        # 3. 성공 확률
+        pr = pl["prob"]
+        if pr.get("p2") is not None:
+            p2 = pr["p2"]
+            bar_c = UP if p2 >= 0.4 else "#ffb31a" if p2 >= 0.33 else DOWN
+            st.markdown(f"""<div class='card'><div class='ct'>성공 확률</div>
+<span class='big' style='color:{bar_c}'>{p2 * 100:.0f}%</span>
+<div class='bar'><div style='width:{p2 * 100:.0f}%;background:{bar_c}'></div></div>
+<div style='font-size:.92rem'><b>성공 기준</b>: {S.HOLD_DAYS}영업일 안에 기본 목표가 {won(lv['target2'], r.market)}에 도달 (그 전에 손절가 {won(lv['stop'], r.market)}에 닿으면 실패)</div>
+<div class='muted' style='margin-top:6px'>1차 목표가 도달 확률 {pr['p1'] * 100:.0f}% · 이 종목의 평소 확률 {pr['base2'] * 100:.0f}% · 손익비 2:1이라 33%를 넘어야 기대수익이 플러스예요</div></div>""",
+                        unsafe_allow_html=True)
+
+        # 4. 이유
+        st.markdown("<div class='card'><div class='ct'>이유</div><ul class='rs'>" +
+                    "".join(f"<li>{x}</li>" for x in pl["reasons"]) + "</ul></div>", unsafe_allow_html=True)
+        with st.expander("상세 근거 보기"):
+            m, fd = pl["metrics"], pl["fund"]
+            st.markdown("**① 펀더멘털 (기본 점수 %.0f점)**" % fd["score"])
+            for k, v in fd["parts"].items():
+                st.markdown(f"<div class='row'><span>{k}</span><span>{v:.0f}점</span></div>", unsafe_allow_html=True)
+            f = results["funds"].get(code, {})
+
+            def big(x):
+                if x is None or pd.isna(x):
+                    return "-"
+                return f"{x / 1e8:,.0f}억원" if r.market != "NASDAQ" else f"${x / 1e9:,.2f}B"
+            facts = [("매출 성장(전년 대비)", pct(m.get("rev_yoy"))), ("영업이익 성장(전년 대비)", pct(m.get("op_yoy"))),
+                     ("영업이익률", pct(m.get("op_margin"))), ("ROE", pct(m.get("roe"))),
+                     ("영업현금흐름(최근 4분기)", big(m.get("ocf_ttm"))), ("잉여현금흐름(최근 4분기)", big(m.get("fcf_ttm"))),
+                     ("부채비율(부채/자본)", f"{m['debt_to_equity'] * 100:.0f}%" if m.get("debt_to_equity") is not None else "-"),
+                     ("유동비율", f"{m['current_ratio'] * 100:.0f}%" if m.get("current_ratio") is not None else "-"),
+                     ("PER", f"{f['per']:.1f}" if f.get("per") and f["per"] > 0 else "적자" if f.get("per") else "-"),
+                     ("PBR", f"{f['pbr']:.2f}" if f.get("pbr") else "-"),
+                     ("사용한 최근 결산", m.get("last_period") or "-")]
+            st.markdown("".join(f"<div class='row'><span class='muted'>{k}</span><span>{v}</span></div>" for k, v in facts),
+                        unsafe_allow_html=True)
+            st.markdown("**② 수급·실적 추세 (보정 %+.0f점)**" % pl["adjust"]["total"])
+            st.markdown("".join(f"<div class='row'><span>{k}</span><span>{v:+d}점 · <span class='muted'>{t}</span></span></div>"
+                                for k, v, t in pl["adjust"]["items"]), unsafe_allow_html=True)
+            st.markdown("**③ 리스크**")
+            risks = list(pl["blocks"]) or ["매수 차단 조건 없음"]
+            vol = results["analysis"].get(code, {}).get("trend", {}).get("vol20")
+            if vol:
+                risks.append(f"연 변동성 {vol * 100:.0f}% · 손절 시 예상 손실 {(lv['stop'] / lv['entry'] - 1) * 100:.1f}%")
+            st.markdown("\n".join(f"- {x}" for x in risks))
+            st.caption("재무 데이터는 결산 후 공시가 끝났을 시점(분기 45일·연간 90일)이 지난 것만 사용해요. "
+                       "증권사 목표주가·테마·뉴스 분위기는 매수 근거로 쓰지 않아요.")
+
+    # --- 차트 (매매가 선 표시)
+    per = st.segmented_control("기간", ["1개월", "3개월", "1년", "5년"], default="3개월",
+                               label_visibility="collapsed", key="per") or "3개월"
+    n = {"1개월": 22, "3개월": 66, "1년": 250, "5년": 1300}[per]
+    c = df["Close"].tail(n)
+    up_ = c.iloc[-1] >= c.iloc[0]
+    fig = go.Figure(go.Scatter(x=c.index, y=c.values, mode="lines", line=dict(color=UP if up_ else DOWN, width=2),
+                               fill="tozeroy", fillcolor="rgba(240,68,82,.06)" if up_ else "rgba(49,130,246,.06)",
+                               hovertemplate="%{x|%Y-%m-%d}<br>%{y:,.0f}<extra></extra>"))
+    if pl:
+        for y, name, col in ((lv["target2"], "기본 목표", UP), (lv["target1"], "1차 목표", UP),
+                             (lv["entry"], "권장 매수", "#333"), (lv["stop"], "손절", DOWN)):
+            fig.add_hline(y=y, line=dict(color=col, width=1, dash="dot"), annotation_text=name,
+                          annotation_position="right", annotation_font_size=10, annotation_font_color=col)
+    lo_ = min(c.min(), lv["stop"] if pl else c.min()) * 0.98
+    hi_ = max(c.max(), lv["target2"] if pl else c.max()) * 1.02
+    fig.update_layout(height=260, margin=dict(l=0, r=60, t=6, b=0), showlegend=False,
+                      xaxis=dict(fixedrange=True, showgrid=False), yaxis=dict(fixedrange=True, range=[lo_, hi_], side="left",
+                                                                            gridcolor="rgba(128,128,128,.12)"))
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+
+    # --- 기존 단기 예측 (참고용)
+    with st.expander("참고: 단기 예측 (1시간·다음 거래일)"):
+        ver, p1, p5, p20 = signals(code, r.market)
+        nh = next_hour(r.yf_ticker)
+        items = []
+        if nh:
+            items.append(("다음 1시간", nh["exp_ret"], nh["prob_up"], f"적중률 {nh['accuracy'] * 100:.0f}%"))
+        if code in nd.index:
+            row = nd.loc[code]
+            bt1 = results["backtests"].get(("US" if r.market == "NASDAQ" else "KR", 1)) or {}
+            items.append((f"{day_label(next_bday(row['date']))} 종가", row["r_close"], row["p_close"],
+                          f"적중률 {bt1['accuracy'] * 100:.0f}%" if bt1 else ""))
+            if "p_open" in nd.columns and not pd.isna(row.get("p_open")):
+                bto = results["backtests"].get(("KR", "1open")) or {}
+                items.append((f"{day_label(next_bday(row['date']))} 시초가", row["r_open"], row["p_open"],
+                              f"적중률 {bto['accuracy'] * 100:.0f}%" if bto else ""))
+        st.markdown("".join(f"<div class='row'><span>{h}</span><span style='color:{color(rr)}'>{arrow(rr)} {abs(rr) * 100:.1f}% "
+                            f"<span class='muted'>(상승확률 {pp * 100:.0f}%, {s})</span></span></div>"
+                            for h, rr, pp, s in items) or "데이터 없음", unsafe_allow_html=True)
+        if nd_note:
+            st.caption(nd_note)
+
+    # --- 이 종목 예측 기록
+    jdf = J.load()
+    mine = jdf[jdf["code"].astype(str) == code].sort_values("date", ascending=False).head(10)
+    if not mine.empty:
+        with st.expander(f"이 종목 예측 기록 ({len(mine)}건)"):
+            show = mine[["date", "action", "entry", "result", "ret", "cause"]].rename(columns={
+                "date": "기준일", "action": "판단", "entry": "매수가", "result": "결과", "ret": "수익률", "cause": "원인"})
+            show["수익률"] = show["수익률"].map(lambda x: pct(x) if pd.notna(x) else "")
+            st.dataframe(show, hide_index=True, width="stretch")
+
+# ======================================================== 예측 기록
+with tab_log:
+    jdf = J.load()
+    if jdf.empty:
+        st.info("아직 기록이 없어요. 전체 갱신이 돌 때마다 그날의 판단이 쌓여요.")
+    else:
+        sm = J.summary(jdf)
+        done = jdf[jdf["result"] != "진행중"]
+        st.markdown(f"""<div class='card' style='display:flex;gap:8px;padding:10px'>
+<div class='cell' style='flex:1'><div class='k'>전체 기록</div><div class='v'>{len(jdf)}건</div></div>
+<div class='cell' style='flex:1'><div class='k'>결과 나온 매수</div><div class='v'>{sm.get('n', 0)}건</div></div>
+<div class='cell' style='flex:1'><div class='k'>매수 성공률</div><div class='v'>{f"{sm['win_rate'] * 100:.0f}%" if sm else "-"}</div></div>
+</div>""", unsafe_allow_html=True)
+        only_fail = st.toggle("틀린 것만 보기")
+        view = jdf.copy()
+        if only_fail:
+            view = view[view["result"].isin(["실패(손절)", "1차 목표 도달 후 손절", "만료", "빗나감(상승)"])]
+        view = view.sort_values("date", ascending=False)
+        cols_ = ["date", "name", "action", "entry", "stop", "target2", "prob", "result", "ret", "cause", "memo"]
+        shown = view[cols_].rename(columns={"date": "기준일", "name": "종목", "action": "판단", "entry": "매수가",
+                                            "stop": "손절가", "target2": "목표가", "prob": "성공확률", "result": "결과",
+                                            "ret": "수익률", "cause": "자동 추정 원인", "memo": "메모"})
+        for col_ in ("매수가", "손절가", "목표가"):
+            shown[col_] = [won(v, mk) for v, mk in zip(view[{"매수가": "entry", "손절가": "stop", "목표가": "target2"}[col_]], view["market"])]
+        shown["성공확률"] = shown["성공확률"].map(lambda x: f"{x * 100:.0f}%" if pd.notna(x) else "")
+        shown["수익률"] = shown["수익률"].map(lambda x: pct(x) if pd.notna(x) else "")
+        edited = st.data_editor(shown, hide_index=True, width="stretch", disabled=[c for c in shown.columns if c != "메모"],
+                                key="journal_edit")
+        if DATA_URL:
+            st.caption("클라우드에서는 메모가 저장되지 않아요. PC 버전에서 메모를 남기면 data/journal.csv 에 저장돼요.")
+        elif st.button("메모 저장"):
+            full = J.load()
+            memo = dict(zip(view["date"].astype(str) + "|" + view["code"].astype(str), edited["메모"]))
+            k = full["date"].astype(str) + "|" + full["code"].astype(str)
+            full["memo"] = [memo.get(x, m) for x, m in zip(k, full["memo"])]
+            J.save(full)
+            st.success("저장했어요.")
+        st.caption("매수 판단은 60영업일 안에 기본 목표가 도달이면 성공, 손절가가 먼저면 실패예요. "
+                   "관망·매도는 20영업일 뒤 실제 흐름을 기록해요.")
 
 st.caption(f"분석 {results['updated']:%m/%d %H:%M} · 시세는 15~20분 지연될 수 있어요 · "
-           "⚠️ 예측은 확률이며 수익을 보장하지 않아요. 투자 판단은 본인 책임이에요.")
+           "⚠️ 투자 판단의 참고용이며 수익을 보장하지 않아요.")

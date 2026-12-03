@@ -223,3 +223,26 @@ def op_income_growth(series: dict | None) -> float | None:
 
 def polite_sleep(sec: float = 0.3):
     time.sleep(sec)
+
+
+def kr_investor_flow(code: str, days: int = 20) -> dict | None:
+    """국내 종목 최근 20거래일 외국인+기관 순매수 금액 (pykrx). 실패하면 None."""
+    try:
+        from pykrx import stock
+        end = dt.date.today()
+        start = end - dt.timedelta(days=days * 2)
+        df = stock.get_market_trading_value_by_date(start.strftime("%Y%m%d"), end.strftime("%Y%m%d"), code)
+        if df is None or df.empty:
+            return None
+        df = df.tail(days)
+        cols = [c for c in df.columns if c in ("기관합계", "외국인합계")]
+        if not cols:
+            return None
+        net = float(df[cols].sum().sum())
+        f = float(df["외국인합계"].sum()) if "외국인합계" in df else 0.0
+        i = float(df["기관합계"].sum()) if "기관합계" in df else 0.0
+        return {"net": net, "foreign": f, "inst": i,
+                "text": f"최근 {len(df)}일 외국인 {f / 1e8:+,.0f}억 · 기관 {i / 1e8:+,.0f}억 순매수"}
+    except Exception as e:  # noqa: BLE001
+        log.info("수급 데이터 없음 %s: %s", code, e)
+        return None

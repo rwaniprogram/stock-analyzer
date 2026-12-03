@@ -11,8 +11,11 @@ import pandas as pd
 
 import config
 from . import data as D
+from . import fundamental as F
+from . import journal as J
 from . import model as M
 from . import news as N
+from . import strategy as S
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +81,7 @@ def full_update(progress=print) -> dict:
             if row.get("pbr", 0) > 0:
                 f["pbr"] = float(row["pbr"])
         f["op_growth"] = D.op_income_growth(f.get("op_income_quarterly")) or D.op_income_growth(f.get("op_income_annual"))
+        f["statements"] = F.fetch_statements(r.yf_ticker)
         funds[r.code] = f
         D.polite_sleep(0.2)
 
@@ -131,6 +135,22 @@ def full_update(progress=print) -> dict:
         for c, row in pr.iterrows():
             predictions[(c, 1)] = {k: float(v) for k, v in row.items()}
 
+    # ---- 매매 판단 (펀더멘털 기본 점수 + 시장 요인 보정)
+    plans = plan_all(universe, prices, frames, funds, per_median)
+    journal_rows = []
+    for c, pl in plans.items():
+        journal_rows.append({"date": pl["as_of"], "code": c, "name": pl["name"], "market": pl["market"],
+                             "action": pl["action"], "price": pl["levels"]["current"],
+                             "entry": pl["levels"]["entry"], "stop": pl["levels"]["stop"],
+                             "target1": pl["levels"]["target1"], "target2": pl["levels"]["target2"],
+                             "prob": pl["prob"].get("p2"), "fund_score": pl["fund"]["score"],
+                             "score": pl["score"], "reasons": " / ".join(pl["reasons"])})
+    try:
+        J.evaluate(prices, indices, funds)
+        J.record(journal_rows)
+    except Exception:  # noqa: BLE001
+        log.exception("예측 기록 실패")
+
     analysis = {}
     for c, df in frames.items():
         analysis[c] = {"trend": M.trend_summary(df),
@@ -145,7 +165,7 @@ def full_update(progress=print) -> dict:
 
     results = {"updated": dt.datetime.now(), "universe": universe, "funds": funds,
                "predictions": predictions, "backtests": backtests, "analysis": analysis,
-               "market_view": market_view, "per_median": per_median, "short": short}
+               "market_view": market_view, "per_median": per_median, "short": short, "plans": plans}
     save(results, RESULTS)
     progress("완료")
     return results
@@ -183,3 +203,32 @@ def sync_remote(base_url: str, min_interval: int = 120):
                 tmp.replace(path)
         except Exception as e:  # noqa: BLE001
             log.warning("원격 데이터 동기화 실패 %s: %s", path.name, e)
+
+
+def plan_all(universe, prices, frames, funds, per_median, as_of: dt.date | None = None) -> dict:
+    """종목별 액션·매매가·성공확률·이유. as_of 이전에 확정된 재무 데이터만 사용."""
+    as_of = as_of or dt.date.today()
+    plans = {}
+    for r in universe.itertuples():
+        c = r.code
+        if c not in frames:
+            continue
+        try:
+            f = funds.get(c, {})
+            view = F.as_of_view(f.get("statements", {}), as_of)
+            m = F.metrics(view)
+            fs = F.fundamental_score(m, f.get("per"), f.get("pbr"), per_median.get(r.market))
+            est_down, est_txt = F.estimate_down(m)
+            flow = D.kr_investor_flow(c) if r.market != "NASDAQ" else None
+            adj = S.market_adjust(frames[c], flow, est_down, est_txt)
+            prob = S.success_probability(frames[c])
+            lv = S.levels(prices[c], r.market)
+            dec = S.decide(fs, adj, prob, frames[c], est_down)
+            plans[c] = {"name": r.name, "market": r.market, "as_of": str(prices[c].index[-1].date()),
+                        "action": dec["action"], "line": dec["line"], "score": dec["score"],
+                        "blocks": dec["blocks"], "fund": fs, "metrics": m, "adjust": adj,
+                        "est_down": est_down, "est_text": est_txt, "prob": prob, "levels": lv,
+                        "reasons": S.key_reasons(fs, m, adj, dec, prob)}
+        except Exception:  # noqa: BLE001
+            log.exception("매매 판단 실패 %s", c)
+    return plans
