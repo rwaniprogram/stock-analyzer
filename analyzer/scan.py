@@ -28,7 +28,7 @@ from . import universe as U
 log = logging.getLogger(__name__)
 SCAN = config.DATA_DIR / "scan.pkl"
 CACHE = config.DATA_DIR / "fund_cache.pkl"   # GitHub Actions 캐시로 보관 (data 브랜치에는 올리지 않음)
-REFRESH_MAX = int(os.environ.get("SCAN_STATEMENTS_MAX", "1500"))
+REFRESH_MAX = int(os.environ.get("SCAN_STATEMENTS_MAX", "4000"))
 FETCH_MINUTES = float(os.environ.get("SCAN_FETCH_MINUTES", "120"))
 KEEP_INFO = ("per", "pbr", "market_cap", "sector", "currency")
 
