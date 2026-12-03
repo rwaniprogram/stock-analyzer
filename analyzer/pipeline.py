@@ -82,6 +82,12 @@ def full_update(progress=print) -> dict:
                 f["pbr"] = float(row["pbr"])
         f["op_growth"] = D.op_income_growth(f.get("op_income_quarterly")) or D.op_income_growth(f.get("op_income_annual"))
         f["statements"] = F.fetch_statements(r.yf_ticker)
+        m0 = F.metrics(F.as_of_view(f["statements"], dt.date.today()))
+        mc = f.get("market_cap")
+        if not f.get("per") and mc and m0.get("ni_ttm"):  # PER = 시가총액 / 최근 4분기 순이익
+            f["per"] = mc / m0["ni_ttm"] if m0["ni_ttm"] > 0 else -1.0
+        if not f.get("pbr") and mc and m0.get("equity") and m0["equity"] > 0:
+            f["pbr"] = mc / m0["equity"]
         funds[r.code] = f
         D.polite_sleep(0.2)
 
@@ -217,7 +223,15 @@ def plan_all(universe, prices, frames, funds, per_median, as_of: dt.date | None 
             f = funds.get(c, {})
             view = F.as_of_view(f.get("statements", {}), as_of)
             m = F.metrics(view)
-            fs = F.fundamental_score(m, f.get("per"), f.get("pbr"), per_median.get(r.market))
+            per, pbr = f.get("per"), f.get("pbr")
+            mc = f.get("market_cap")
+            if per is None and mc and m.get("ni_ttm"):  # 시가총액 / 최근 4분기 순이익
+                per = mc / m["ni_ttm"] if m["ni_ttm"] > 0 else -1.0
+                f["per"] = per
+            if pbr is None and mc and m.get("equity") and m["equity"] > 0:
+                pbr = mc / m["equity"]
+                f["pbr"] = pbr
+            fs = F.fundamental_score(m, per, pbr, per_median.get(r.market))
             est_down, est_txt = F.estimate_down(m)
             flow = D.kr_investor_flow(c) if r.market != "NASDAQ" else None
             adj = S.market_adjust(frames[c], flow, est_down, est_txt)

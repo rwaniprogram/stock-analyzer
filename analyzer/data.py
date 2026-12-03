@@ -46,6 +46,12 @@ FALLBACK_NASDAQ = {
 
 
 # ---------------------------------------------------------------- 종목 목록
+def _looks_like_top(out: dict, market: str) -> bool:
+    """시총 상위 목록이 맞는지 간단 확인 (대표 대형주가 하나 이상 들어 있어야 함)."""
+    ref = FALLBACK_KOSPI if market == "KOSPI" else FALLBACK_KOSDAQ
+    return len(out) > 0 and len(set(out) & set(list(ref)[:5])) > 0
+
+
 def _kr_listing(market: str, top_n: int) -> dict[str, str]:
     """시가총액 상위 top_n 종목 {코드: 이름}."""
     try:
@@ -53,8 +59,12 @@ def _kr_listing(market: str, top_n: int) -> dict[str, str]:
         df = fdr.StockListing(market)
         cap_col = next(c for c in ("Marcap", "MarketCap") if c in df.columns)
         code_col = next(c for c in ("Code", "Symbol") if c in df.columns)
-        df = df.sort_values(cap_col, ascending=False).head(top_n)
-        return dict(zip(df[code_col].astype(str).str.zfill(6), df["Name"]))
+        df[cap_col] = pd.to_numeric(df[cap_col], errors="coerce")
+        df = df.dropna(subset=[cap_col]).sort_values(cap_col, ascending=False).head(top_n)
+        out = dict(zip(df[code_col].astype(str).str.zfill(6), df["Name"]))
+        if _looks_like_top(out, market):
+            return out
+        log.warning("FDR 시가총액 정보가 이상해서 다른 소스를 씁니다 (%s)", market)
     except Exception as e:  # noqa: BLE001
         log.warning("FDR 종목목록 실패(%s): %s", market, e)
     try:
@@ -62,7 +72,9 @@ def _kr_listing(market: str, top_n: int) -> dict[str, str]:
         day = stock.get_nearest_business_day_in_a_week()
         cap = stock.get_market_cap(day, market=market).sort_values("시가총액", ascending=False)
         codes = cap.head(top_n).index.tolist()
-        return {c: stock.get_market_ticker_name(c) for c in codes}
+        out = {c: stock.get_market_ticker_name(c) for c in codes}
+        if _looks_like_top(out, market):
+            return out
     except Exception as e:  # noqa: BLE001
         log.warning("pykrx 종목목록 실패(%s): %s", market, e)
     fb = FALLBACK_KOSPI if market == "KOSPI" else FALLBACK_KOSDAQ
