@@ -210,3 +210,116 @@ def combine(pred: dict, v_score: float, n_score: float) -> dict:
     else:
         view = "하락 우세"
     return {**pred, "prob_final": p, "view": view, "value_score": v_score, "news_score": n_score}
+
+
+# ================================================================ 단기(다음날) 예측
+SHORT_EXTRA = ["gap", "range", "clo", "ret_2", "ret_3", "dow"]
+OVN = ["us_ovn", "sox_ovn"]  # 국내 종목: 국내 장 마감 뒤 열린 미국장(나스닥·반도체) 등락률
+
+
+def add_short_features(df: pd.DataFrame, ovn: dict[str, pd.Series] | None = None) -> pd.DataFrame:
+    """다음날 예측용 지표. ovn = {'us_ovn': 나스닥 일간수익률, 'sox_ovn': 반도체지수 일간수익률}.
+
+    같은 날짜의 미국장은 국내 장 마감 뒤에 열리므로, 국내 d일 행에 미국 d일 수익률을 붙이면
+    '다음날 국내장 시작 전에 이미 알 수 있는 정보'가 된다. 아직 안 열렸으면 0(정보 없음)."""
+    df = df.copy()
+    c = df["Close"]
+    df["gap"] = df["Open"] / c.shift() - 1
+    df["range"] = (df["High"] - df["Low"]) / c
+    df["clo"] = (c - df["Low"]) / (df["High"] - df["Low"]).replace(0, np.nan)
+    df["ret_2"], df["ret_3"] = c.pct_change(2), c.pct_change(3)
+    df["dow"] = df.index.dayofweek
+    for k in OVN:
+        s = (ovn or {}).get(k)
+        df[k] = s.reindex(df.index).fillna(0.0) if s is not None else 0.0
+    df["y1"] = c.shift(-1) / c - 1
+    df["y1_open"] = df["Open"].shift(-1) / c - 1
+    return df
+
+
+def _clf():
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    return HistGradientBoostingClassifier(max_iter=200, learning_rate=0.05, max_leaf_nodes=15, l2_regularization=1.0)
+
+
+def _reg():
+    from sklearn.ensemble import HistGradientBoostingRegressor
+    return HistGradientBoostingRegressor(max_iter=200, learning_rate=0.05, max_leaf_nodes=15, l2_regularization=1.0)
+
+
+def _eval(proba, y):
+    hit = float(((proba > 0.5) == (y > 0)).mean())
+    sel = (proba > 0.6) | (proba < 0.4)
+    conf = float(((proba[sel] > 0.5) == (y[sel] > 0)).mean()) if sel.any() else None
+    return {"accuracy": hit, "base_up_rate": float((y > 0).mean()), "confident_accuracy": conf,
+            "confident_share": float(sel.mean()), "n_test": int(len(y))}
+
+
+def train_short(frames: dict[str, pd.DataFrame], use_ovn: bool) -> dict:
+    """다음날 종가(·시가) 방향 모델. 반환: 모델, 피처목록, 백테스트, 종목별 최신 피처행."""
+    feats = FEATURES + SHORT_EXTRA + (OVN if use_ovn else [])
+    data = pd.concat([f.assign(code=c) for c, f in frames.items()])
+    data = data.replace([np.inf, -np.inf], np.nan).dropna(subset=feats)
+    lab = data.dropna(subset=["y1"])
+    if len(lab) < 500:
+        return {}
+    dates = lab.index.unique().sort_values()
+    split = dates[-252] if len(dates) > 600 else dates[int(len(dates) * 0.7)]
+    tr, te = lab[lab.index < split], lab[lab.index >= split]
+    out = {"feats": feats, "use_ovn": use_ovn, "stats": {}, "models": {}}
+    targets = ["y1", "y1_open"] if use_ovn else ["y1"]
+    for t in targets:
+        sub_tr, sub_te = tr.dropna(subset=[t]), te.dropna(subset=[t])
+        m = _clf().fit(sub_tr[feats], sub_tr[t] > 0)
+        out["stats"][t] = {**_eval(m.predict_proba(sub_te[feats])[:, 1], sub_te[t].values),
+                           "test_from": str(split.date())}
+        full = lab.dropna(subset=[t])
+        out["models"][t] = {"clf": _clf().fit(full[feats], full[t] > 0),
+                            "reg": _reg().fit(full[feats], full[t])}
+    latest = data.groupby("code").tail(1)
+    out["latest_X"] = latest[feats].assign(code=latest["code"].values, date=latest.index).set_index("code")
+    return out
+
+
+def predict_short(short: dict, X: pd.DataFrame) -> pd.DataFrame:
+    """X(종목별 피처행)로 다음날 예측. columns: p_close, r_close, (p_open, r_open)."""
+    res = pd.DataFrame(index=X.index)
+    for t, key in (("y1", "close"), ("y1_open", "open")):
+        if t in short.get("models", {}):
+            m = short["models"][t]
+            res[f"p_{key}"] = m["clf"].predict_proba(X[short["feats"]])[:, 1]
+            res[f"r_{key}"] = m["reg"].predict(X[short["feats"]])
+    return res
+
+
+# ================================================================ 종합 의견
+def verdict(p1: float | None, p5: float | None, p20: float | None, trend: str,
+            v_score: float, n_score: float) -> dict:
+    """여러 신호를 -100~+100 점수로 묶어 매수/관망/매도 의견과 이유를 만든다."""
+    parts, reasons = 0.0, []
+    for p, w, label in ((p1, 0.4, "내일"), (p5, 0.3, "1주"), (p20, 0.3, "1달")):
+        if p is None:
+            continue
+        parts += w * (p - 0.5) * 200
+        if abs(p - 0.5) >= 0.04:
+            reasons.append(f"{label} {'상승' if p > 0.5 else '하락'} 가능성 우세")
+    tr = 8 if "상승" in trend else -8 if "하락" in trend else 0
+    if tr:
+        reasons.append(f"차트 {trend}")
+    vs, ns = 6 * v_score, 8 * n_score
+    if abs(v_score) >= 0.25:
+        reasons.append("저평가·실적 개선" if v_score > 0 else "고평가·실적 부진")
+    if abs(n_score) >= 0.25:
+        reasons.append("최근 뉴스 호재 많음" if n_score > 0 else "최근 뉴스 악재 많음")
+    score = float(np.clip(parts + tr + vs + ns, -100, 100))
+    if score >= 20:
+        label, color = "적극 매수", "#d62728"
+    elif score >= 8:
+        label, color = "매수", "#ff6b6b"
+    elif score > -8:
+        label, color = "관망", "#888888"
+    elif score > -20:
+        label, color = "매도", "#5b8def"
+    else:
+        label, color = "적극 매도", "#1f4fbf"
+    return {"score": score, "label": label, "color": color, "reasons": reasons[:4] or ["뚜렷한 신호 없음"]}

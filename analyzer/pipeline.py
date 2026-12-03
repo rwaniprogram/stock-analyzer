@@ -54,6 +54,7 @@ def full_update(progress=print) -> dict:
     progress("2/5 지수·종목 시세 수집")
     indices = {name: D.fetch_history(t) for name, t in config.INDICES.items()}
     idx_for = {"KOSPI": indices.get("KOSPI"), "KOSDAQ": indices.get("KOSDAQ"), "NASDAQ": indices.get("NASDAQ")}
+    sox = D.fetch_history("^SOX")  # 필라델피아 반도체지수 (국내 반도체주 다음날 예측용)
     prices = {}
     for r in universe.itertuples():
         df = D.fetch_history(r.yf_ticker, r.code if r.market != "NASDAQ" else None)
@@ -63,7 +64,7 @@ def full_update(progress=print) -> dict:
             log.warning("시세 부족으로 제외: %s %s", r.code, r.name)
         D.polite_sleep(0.2)
     universe = universe[universe["code"].isin(prices)].reset_index(drop=True)
-    save({"indices": indices, "prices": prices, "universe": universe}, PRICES)
+    save({"indices": indices, "prices": prices, "universe": universe, "sox": sox}, PRICES)
 
     progress("3/5 재무지표(PER·PBR·영업이익) 수집")
     kr_bulk = D.kr_fundamentals_bulk()
@@ -107,6 +108,29 @@ def full_update(progress=print) -> dict:
                 s = N.news_sentiment(news.get(c, []))
                 predictions[(c, h)] = M.combine(p, v, s)
 
+    # ---- 다음날 예측 (국내는 간밤 미국장 등락을 함께 사용)
+    ovn = {}
+    if indices.get("NASDAQ") is not None and not indices["NASDAQ"].empty:
+        ovn["us_ovn"] = indices["NASDAQ"]["Close"].pct_change()
+    if sox is not None and not sox.empty:
+        ovn["sox_ovn"] = sox["Close"].pct_change()
+    short = {}
+    mkt_of = universe.set_index("code")["market"]
+    for grp, mkts, use_ovn in (("KR", ("KOSPI", "KOSDAQ"), True), ("US", ("NASDAQ",), False)):
+        sub = {c: M.add_short_features(frames[c], ovn if use_ovn else None)
+               for c in frames if mkt_of[c] in mkts}
+        if not sub:
+            continue
+        sh = M.train_short(sub, use_ovn)
+        if not sh:
+            continue
+        short[grp] = sh
+        for t, st in sh["stats"].items():
+            backtests[(grp, 1 if t == "y1" else "1open")] = {**st, "horizon": 1}
+        pr = M.predict_short(sh, sh["latest_X"])
+        for c, row in pr.iterrows():
+            predictions[(c, 1)] = {k: float(v) for k, v in row.items()}
+
     analysis = {}
     for c, df in frames.items():
         analysis[c] = {"trend": M.trend_summary(df),
@@ -121,7 +145,7 @@ def full_update(progress=print) -> dict:
 
     results = {"updated": dt.datetime.now(), "universe": universe, "funds": funds,
                "predictions": predictions, "backtests": backtests, "analysis": analysis,
-               "market_view": market_view, "per_median": per_median}
+               "market_view": market_view, "per_median": per_median, "short": short}
     save(results, RESULTS)
     progress("완료")
     return results

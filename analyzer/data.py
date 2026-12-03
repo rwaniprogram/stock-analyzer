@@ -137,7 +137,7 @@ def fetch_latest_quotes(yf_tickers: list[str]) -> pd.DataFrame:
     try:
         import yfinance as yf
         data = yf.download(yf_tickers, period="5d", interval="5m", progress=False,
-                           group_by="ticker", auto_adjust=False, threads=True)
+                           group_by="ticker", auto_adjust=False, threads=True, timeout=8)
         for t in yf_tickers:
             try:
                 sub = data[t] if len(yf_tickers) > 1 else data
