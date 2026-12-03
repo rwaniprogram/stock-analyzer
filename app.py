@@ -440,6 +440,7 @@ with tab_stock:
 # ======================================================== 예측 기록
 with tab_log:
     jdf = J.load()
+    jdf = jdf[jdf["code"].astype(str).isin(codes)]  # 현재 분석 대상 종목만
     if jdf.empty:
         st.info("아직 기록이 없어요. 전체 갱신이 돌 때마다 그날의 판단이 쌓여요.")
     else:
