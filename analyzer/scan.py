@@ -13,7 +13,6 @@ import logging
 import os
 import pickle
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import numpy as np
 import pandas as pd
@@ -30,7 +29,7 @@ log = logging.getLogger(__name__)
 SCAN = config.DATA_DIR / "scan.pkl"
 CACHE = config.DATA_DIR / "fund_cache.pkl"   # GitHub Actions 캐시로 보관 (data 브랜치에는 올리지 않음)
 REFRESH_MAX = int(os.environ.get("SCAN_STATEMENTS_MAX", "1500"))
-FETCH_MINUTES = float(os.environ.get("SCAN_FETCH_MINUTES", "70"))
+FETCH_MINUTES = float(os.environ.get("SCAN_FETCH_MINUTES", "120"))
 KEEP_INFO = ("per", "pbr", "market_cap", "sector", "currency")
 
 
@@ -58,39 +57,53 @@ def _download_prices(tickers: list[str], chunk: int = 150) -> dict[str, pd.DataF
     return out
 
 
-def _fetch_one(t: str) -> dict:
+def _fetch_one(t: str, market: str) -> dict:
     f = {k: v for k, v in D.fetch_fundamentals(t).items() if k in KEEP_INFO}
-    f["statements"] = F.fetch_statements(t)
+    # 요청 수를 줄이려고 분기 재무만 받고, 실적 추정치는 미국 종목만 받음
+    f["statements"] = F.fetch_statements(t, annual=False, estimates=(market == "NASDAQ"))
     return f
 
 
 def _refresh_fundamentals(listing: pd.DataFrame, cache: dict, have_price: set) -> dict:
-    """캐시가 없거나 오래된 종목부터 REFRESH_MAX개까지 재무를 새로 받음."""
+    """재무가 없는 종목(시가총액 큰 순) → 오래된 종목 순으로 REFRESH_MAX개까지 천천히 받음.
+    Yahoo가 요청 제한을 걸면 잠시 쉬었다가 다시 시도하고, 여러 번 막히면 다음 실행으로 넘김."""
     today = dt.date.today()
-    cand = [(cache.get(r.code, {}).get("_fetched", "0000-00-00"), r.code, r.yf_ticker)
-            for r in listing.itertuples() if r.yf_ticker in have_price]
-    cand.sort()
-    todo = [(c, t) for d, c, t in cand if d < str(today - dt.timedelta(days=3))][:REFRESH_MAX]
-    log.info("재무제표 갱신 대상 %d종목 (캐시 %d종목)", len(todo), len(cache))
-    start = time.time()
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        futs = {ex.submit(_fetch_one, t): c for c, t in todo}
-        for n, fu in enumerate(as_completed(futs), 1):
-            c = futs[fu]
-            try:
-                f = fu.result()
-                if f.get("statements", {}).get("q") or f.get("statements", {}).get("a") or c not in cache:
-                    f["_fetched"] = str(today)
-                    cache[c] = f
-            except Exception:  # noqa: BLE001
-                pass
-            if n % 200 == 0:
-                log.info("재무 %d/%d", n, len(todo))
-            if time.time() - start > FETCH_MINUTES * 60:
-                log.warning("재무 갱신 시간 제한으로 중단 (%d/%d)", n, len(todo))
-                for f_ in futs:
-                    f_.cancel()
+    lst = listing[listing["yf_ticker"].isin(have_price)].copy()
+    def fetched(c):
+        e = cache.get(c) or {}
+        st = e.get("statements") or {}
+        return e.get("_fetched", "0000-00-00") if (st.get("q") or st.get("a")) else "0000-00-00"
+    lst["fetched"] = lst["code"].map(fetched)
+    lst["cap"] = pd.to_numeric(lst.get("marcap"), errors="coerce").fillna(
+        lst["code"].map(lambda c: cache.get(c, {}).get("market_cap"))).fillna(0)
+    lst = lst[lst["fetched"] < str(today - dt.timedelta(days=5))]
+    lst = lst.sort_values(["fetched", "cap"], ascending=[True, False]).head(REFRESH_MAX)
+    log.info("재무제표 갱신 대상 %d종목 (캐시 %d종목)", len(lst), len(cache))
+    start, backoffs, done = time.time(), 0, 0
+    for r in lst.itertuples():
+        if time.time() - start > FETCH_MINUTES * 60:
+            log.warning("재무 갱신 시간 제한으로 중단 (%d/%d)", done, len(lst))
+            break
+        for attempt in range(2):
+            D.RATE["limited"] = False
+            f = _fetch_one(r.yf_ticker, r.market)
+            if not D.RATE["limited"]:
                 break
+            backoffs += 1
+            log.warning("요청 제한 감지, %d초 쉬었다가 재시도 (%d회째)", 90 * backoffs, backoffs)
+            time.sleep(90 * backoffs)
+        if D.RATE["limited"]:
+            if backoffs >= 5:
+                log.warning("요청 제한이 계속돼 이번 실행은 여기까지 (%d/%d)", done, len(lst))
+                break
+            continue
+        f["_fetched"] = str(today)
+        cache[r.code] = f
+        done += 1
+        if done % 100 == 0:
+            log.info("재무 %d/%d", done, len(lst))
+        time.sleep(0.4)
+    log.info("재무 갱신 완료 %d종목", done)
     return cache
 
 

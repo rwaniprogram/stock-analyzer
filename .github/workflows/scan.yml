@@ -4,6 +4,8 @@ on:
   schedule:
     - cron: "11 9 * * 1-5"    # 18:11 KST 국내 마감 뒤
     - cron: "23 22 * * 1-5"   # 07:23 KST 미국 마감 뒤
+    - cron: "41 2 * * 0,6"    # 주말 11:41 KST (재무제표 캐시 채우기)
+    - cron: "41 14 * * 0,6"   # 주말 23:41 KST
   workflow_dispatch:
 
 permissions:
@@ -16,7 +18,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@v4
 

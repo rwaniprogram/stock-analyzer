@@ -18,6 +18,12 @@ import pandas as pd
 import config
 
 log = logging.getLogger(__name__)
+RATE = {"limited": False}  # Yahoo가 요청 제한을 걸면 True (전 종목 스캔이 쉬었다 가도록)
+
+
+def note_rate_limit(e: Exception):
+    if "Too Many Requests" in str(e) or "Rate limited" in str(e):
+        RATE["limited"] = True
 
 # 외부 소스가 모두 실패할 때 쓰는 기본 목록 (시가총액 상위권 대표 종목)
 FALLBACK_KOSPI = {
@@ -218,6 +224,7 @@ def fetch_fundamentals(yf_ticker: str) -> dict:
             except Exception:  # noqa: BLE001
                 pass
     except Exception as e:  # noqa: BLE001
+        note_rate_limit(e)
         log.warning("yfinance 재무 실패 %s: %s", yf_ticker, e)
     return res
 

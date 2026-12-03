@@ -44,16 +44,15 @@ def _pick(stmt: pd.DataFrame | None, names: list[str]) -> dict:
     return {}
 
 
-def fetch_statements(yf_ticker: str) -> dict:
+def fetch_statements(yf_ticker: str, annual: bool = True, estimates: bool = True) -> dict:
     """{'q': {항목: {결산일: 값}}, 'a': {...}, 'estimates': {...}}"""
     out = {"q": {}, "a": {}, "estimates": {}}
     try:
         import yfinance as yf
         tk = yf.Ticker(yf_ticker)
-        srcs = {
-            "q": [tk.quarterly_income_stmt, tk.quarterly_cashflow, tk.quarterly_balance_sheet],
-            "a": [tk.income_stmt, tk.cashflow, tk.balance_sheet],
-        }
+        srcs = {"q": [tk.quarterly_income_stmt, tk.quarterly_cashflow, tk.quarterly_balance_sheet]}
+        if annual:
+            srcs["a"] = [tk.income_stmt, tk.cashflow, tk.balance_sheet]
         for freq, stmts in srcs.items():
             for key, names in ROWS.items():
                 for st in stmts:
@@ -62,6 +61,8 @@ def fetch_statements(yf_ticker: str) -> dict:
                         out[freq][key] = vals
                         break
         # 실적 추정치 변화 (목표주가가 아님). 미국 종목 위주로 제공되고 국내는 대부분 비어 있음
+        if not estimates:
+            return out
         try:
             rev = tk.eps_revisions
             if rev is not None and not rev.empty and "0q" in rev.index:
@@ -80,6 +81,8 @@ def fetch_statements(yf_ticker: str) -> dict:
         except Exception:  # noqa: BLE001
             pass
     except Exception as e:  # noqa: BLE001
+        from .data import note_rate_limit
+        note_rate_limit(e)
         log.warning("재무제표 수집 실패 %s: %s", yf_ticker, e)
     return out
 

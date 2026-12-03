@@ -45,7 +45,7 @@ def levels(df: pd.DataFrame, market: str, price: float | None = None) -> dict:
     t1 = tick_round(entry + T1_R * r, market, down=False)
     t2 = tick_round(entry + T2_R * r, market, down=False)
     return {"current": cur, "entry": entry, "stop": stop, "target1": t1, "target2": t2,
-            "atr": a, "r_pct": r / entry}
+            "atr": a, "r_pct": r / entry if entry > 0 else 0.0}
 
 
 # ---------------------------------------------------------------- 성공 확률
