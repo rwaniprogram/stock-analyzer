@@ -8,6 +8,7 @@
 사용: python run_updater.py          (계속 실행)
       python run_updater.py --once   (전체 갱신 1회만)
       python run_updater.py --intraday (장중 갱신 1회만)
+      python run_updater.py --scan     (전 종목 스캔 1회)
 """
 import datetime as dt
 import logging
@@ -46,6 +47,10 @@ def safe_full():
 def main():
     if "--once" in sys.argv:
         safe_full()
+        return
+    if "--scan" in sys.argv:  # 전 종목 스캔 (오래 걸림)
+        from analyzer import scan
+        scan.run(progress=lambda m: log.info("[전 종목 스캔] %s", m))
         return
     if "--intraday" in sys.argv:  # GitHub Actions용: 장중 1회 갱신
         if not pipeline.load(pipeline.PRICES):

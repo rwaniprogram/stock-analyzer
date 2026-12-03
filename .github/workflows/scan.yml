@@ -1,0 +1,75 @@
+name: 전 종목 스캔
+
+on:
+  schedule:
+    - cron: "11 9 * * 1-5"    # 18:11 KST 국내 마감 뒤
+    - cron: "23 22 * * 1-5"   # 07:23 KST 미국 마감 뒤
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 패키지 설치
+        run: pip install -r requirements.txt
+
+      - name: 이전 데이터 가져오기 (data 브랜치)
+        run: |
+          mkdir -p data
+          if git fetch --depth 1 origin data; then
+            git --work-tree=data checkout FETCH_HEAD -- . || true
+            git reset -q
+          fi
+
+      - name: 재무제표 캐시 복원
+        uses: actions/cache/restore@v4
+        with:
+          path: data/fund_cache.pkl
+          key: fund-cache-${{ github.run_id }}
+          restore-keys: fund-cache-
+
+      - name: 전 종목 스캔
+        env:
+          TZ: Asia/Seoul
+        run: python run_updater.py --scan
+
+      - name: 재무제표 캐시 저장
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/fund_cache.pkl
+          key: fund-cache-${{ github.run_id }}
+
+      - name: data 브랜치에 결과 저장
+        run: |
+          # 스캔 중에 다른 갱신이 data 브랜치를 바꿨을 수 있으니 최신본 위에 스캔 결과만 얹는다
+          mkdir -p /tmp/new && cp data/scan.pkl data/listing.csv data/journal.csv /tmp/new/ 2>/dev/null || true
+          rm -rf data && mkdir -p data
+          if git fetch --depth 1 origin data; then
+            git --work-tree=data checkout FETCH_HEAD -- . || true
+            git reset -q
+          fi
+          cp /tmp/new/* data/
+          cd data
+          rm -f updater.log *.tmp fund_cache.pkl
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "scan $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -f -q "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" data:data

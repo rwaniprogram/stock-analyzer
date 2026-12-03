@@ -199,7 +199,8 @@ def sync_remote(base_url: str, min_interval: int = 120):
     if time.time() - _last_sync["t"] < min_interval:
         return
     _last_sync["t"] = time.time()
-    for path in (PRICES, RESULTS, QUOTES, NEWS):
+    extra = [config.DATA_DIR / n for n in ("scan.pkl", "listing.csv", "journal.csv")]
+    for path in [PRICES, RESULTS, QUOTES, NEWS] + extra:
         try:
             r = requests.get(f"{base_url.rstrip('/')}/{path.name}", timeout=30,
                              params={"t": int(time.time() // min_interval)})
@@ -211,7 +212,7 @@ def sync_remote(base_url: str, min_interval: int = 120):
             log.warning("원격 데이터 동기화 실패 %s: %s", path.name, e)
 
 
-def plan_all(universe, prices, frames, funds, per_median, as_of: dt.date | None = None) -> dict:
+def plan_all(universe, prices, frames, funds, per_median, as_of: dt.date | None = None, flows: bool = True) -> dict:
     """종목별 액션·매매가·성공확률·이유. as_of 이전에 확정된 재무 데이터만 사용."""
     as_of = as_of or dt.date.today()
     plans = {}
@@ -233,7 +234,7 @@ def plan_all(universe, prices, frames, funds, per_median, as_of: dt.date | None 
                 f["pbr"] = pbr
             fs = F.fundamental_score(m, per, pbr, per_median.get(r.market))
             est_down, est_txt = F.estimate_down(m)
-            flow = D.kr_investor_flow(c) if r.market != "NASDAQ" else None
+            flow = D.kr_investor_flow(c) if flows and r.market != "NASDAQ" else None
             adj = S.market_adjust(frames[c], flow, est_down, est_txt)
             prob = S.success_probability(frames[c])
             lv = S.levels(prices[c], r.market)
@@ -242,7 +243,7 @@ def plan_all(universe, prices, frames, funds, per_median, as_of: dt.date | None 
                         "action": dec["action"], "line": dec["line"], "score": dec["score"],
                         "blocks": dec["blocks"], "fund": fs, "metrics": m, "adjust": adj,
                         "est_down": est_down, "est_text": est_txt, "prob": prob, "levels": lv,
-                        "reasons": S.key_reasons(fs, m, adj, dec, prob)}
+                        "reasons": S.key_reasons(fs, m, adj, dec, prob), "per": per, "pbr": pbr}
         except Exception:  # noqa: BLE001
             log.exception("매매 판단 실패 %s", c)
     return plans

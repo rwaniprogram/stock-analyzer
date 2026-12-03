@@ -237,30 +237,66 @@ def stock_label(r):
     return f"{'★ ' if r.watch else ''}{r.name} · {r.code}"
 
 
+# ---- 전 종목 목록 (검색용) + 전 종목 스캔 결과
+from analyzer import universe as U  # noqa: E402
+
+scan_obj = P.load(config.DATA_DIR / "scan.pkl") or {}
+scan_tbl = scan_obj.get("table", pd.DataFrame())
+listing = U.load_listing()
+allst = pd.concat([uni[["code", "name", "market", "yf_ticker", "watch"]],
+                   listing.assign(watch=False)[["code", "name", "market", "yf_ticker", "watch"]] if not listing.empty else None],
+                  ignore_index=True).drop_duplicates("code")
+allst["code"] = allst["code"].astype(str)
+META = allst.set_index("code")
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def live_history(yf_ticker: str, code: str) -> pd.DataFrame:
+    from analyzer import data as D2
+    return D2.fetch_history(yf_ticker, code if not yf_ticker[0].isalpha() or "." in yf_ticker else None)
+
+
+def get_df(code):
+    df_ = prices["prices"].get(code)
+    if df_ is None:
+        m_ = META.loc[code]
+        df_ = live_history(m_["yf_ticker"], code)
+    return df_
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def live_plan(code: str) -> dict | None:
-    """results 에 매매 판단이 없을 때(예전 데이터) 한 종목만 바로 계산."""
+    """미리 계산된 판단이 없는 종목(전 종목 검색, 예전 데이터)은 그 자리에서 계산."""
     from analyzer import data as D2
     from analyzer import fundamental as F2
     try:
-        row = uni[uni["code"] == code]
-        rr = row.iloc[0]
-        df_ = prices["prices"][code]
-        idx_ = prices["indices"].get("NASDAQ" if rr["market"] == "NASDAQ" else rr["market"])
+        m_ = META.loc[code]
+        row = pd.DataFrame([{"code": code, "name": m_["name"], "market": m_["market"],
+                             "yf_ticker": m_["yf_ticker"], "watch": bool(m_["watch"])}])
+        df_ = get_df(code)
+        if df_ is None or len(df_) < 150:
+            return None
+        idx_ = prices["indices"].get(m_["market"])
         frame = M.add_indicators(df_, idx_)
         f = dict(results["funds"].get(code, {}))
         if "statements" not in f:
-            f.update({k: v for k, v in D2.fetch_fundamentals(rr["yf_ticker"]).items() if f.get(k) is None})
-            f["statements"] = F2.fetch_statements(rr["yf_ticker"])
-        return P.plan_all(row, {code: df_}, {code: frame}, {code: f}, results.get("per_median", {})).get(code)
+            f.update({k: v for k, v in D2.fetch_fundamentals(m_["yf_ticker"]).items() if f.get(k) is None})
+            f["statements"] = F2.fetch_statements(m_["yf_ticker"])
+        pm = scan_obj.get("per_median") or results.get("per_median", {})
+        return P.plan_all(row, {code: df_}, {code: frame}, {code: f}, pm).get(code)
     except Exception:  # noqa: BLE001
         return None
 
 
-codes = [r.code for r in uni.itertuples()]
-labels = {r.code: stock_label(r) for r in uni.itertuples()}
-if "code" not in st.session_state or st.session_state["code"] not in codes:
-    st.session_state["code"] = next((r.code for r in uni.itertuples() if r.watch), codes[0])
+def stock_label(code):
+    m_ = META.loc[code]
+    return f"{'★ ' if m_['watch'] else ''}{m_['name']} · {code} · {m_['market']}"
+
+
+codes = allst["code"].tolist()
+labels = {c: stock_label(c) for c in codes}
+if "code" not in st.session_state or st.session_state["code"] not in labels:
+    st.session_state["code"] = next((r.code for r in uni.itertuples() if r.watch), uni["code"].iloc[0])
 
 tab_stock, tab_list, tab_log = st.tabs(["종목", "관심·전체 종목", "예측 기록"])
 
@@ -275,11 +311,27 @@ with tab_list:
                      f"<div class='chg' style='color:{color(chg)};font-size:.85rem'>{arrow(chg)} {abs(chg) * 100:.2f}%</div></div>")
     st.markdown("<div class='card' style='display:flex;gap:8px;padding:10px'>" + "".join(cells) + "</div>",
                 unsafe_allow_html=True)
-    group = st.segmented_control("보기", ["관심 종목", "국내", "미국"], default="관심 종목",
+    group = st.segmented_control("보기", ["관심 종목", "주요 종목", "전체 종목"], default="관심 종목",
                                  label_visibility="collapsed", key="grp") or "관심 종목"
-    sub = uni[uni["watch"]] if group == "관심 종목" else uni[uni.market.isin(["KOSPI", "KOSDAQ"])] \
-        if group == "국내" else uni[uni.market == "NASDAQ"]
+    sub = uni[uni["watch"]] if group == "관심 종목" else uni
     rows = []
+    if group == "전체 종목":
+        sub = uni.iloc[0:0]
+        if scan_tbl.empty:
+            st.info("전 종목 스캔 결과가 아직 없어요. 하루 두 번(18시·07시경) 자동으로 계산돼요. "
+                    "그 전에도 '종목' 탭 검색창에서 아무 종목이나 검색하면 바로 분석돼요.")
+        else:
+            f1, f2 = st.columns(2)
+            mk = f1.multiselect("시장", ["KOSPI", "KOSDAQ", "NASDAQ"], default=["KOSPI", "KOSDAQ", "NASDAQ"])
+            acts = f2.multiselect("판단", ["매수", "관망", "매도"], default=["매수"])
+            v = scan_tbl[scan_tbl["market"].isin(mk) & scan_tbl["action"].isin(acts)].sort_values("score", ascending=False)
+            st.caption(f"{len(scan_tbl):,}종목 중 {len(v):,}종목 · 점수 높은 순 상위 300개 · "
+                       f"스캔 {scan_obj['updated']:%m/%d %H:%M} (재무 데이터가 아직 없는 종목은 중립으로 계산)")
+            for x in v.head(300).itertuples():
+                rows.append({"code": x.code, "종목": x.name, "현재가": money(x.price, x.market),
+                             "등락": f"{arrow(x.chg)}{abs(x.chg) * 100:.2f}%", "판단": x.action,
+                             "성공확률": f"{x.p2 * 100:.0f}%" if pd.notna(x.p2) else "-",
+                             "_s": x.score})
     for r in sub.itertuples():
         pl = plans.get(r.code, {})
         price, chg, _ = quote(r.yf_ticker, prices["prices"].get(r.code))
@@ -290,7 +342,10 @@ with tab_list:
     tbl = pd.DataFrame(rows)
     if not tbl.empty:
         order = {"매수": 0, "관망": 1, "매도": 2}
-        tbl = tbl.sort_values("판단", key=lambda s: s.map(order).fillna(3)).reset_index(drop=True)
+        if "_s" in tbl.columns:
+            tbl = tbl.drop(columns=["_s"]).reset_index(drop=True)
+        else:
+            tbl = tbl.sort_values("판단", key=lambda s: s.map(order).fillna(3)).reset_index(drop=True)
 
         def style_row(row):
             c = ACTION_COLOR.get(row["판단"], "#8b95a1")
@@ -316,14 +371,24 @@ with tab_stock:
     if st.session_state.get("pick") not in opts:
         st.session_state["pick"] = labels[st.session_state["code"]]
     choice = st.selectbox("종목 검색", opts, key="pick", label_visibility="collapsed")
-    code = next(c for c, l in labels.items() if l == choice)
+    code = choice.split(" · ")[1]
     st.session_state["code"] = code
-    r = next(x for x in uni.itertuples() if x.code == code)
-    df = prices["prices"][code]
+    _m = META.loc[code]
+    from types import SimpleNamespace
+    r = SimpleNamespace(code=code, name=_m["name"], market=_m["market"], yf_ticker=_m["yf_ticker"], watch=bool(_m["watch"]))
+    with st.spinner("시세를 불러오는 중..."):
+        df = get_df(code)
+    if df is None or len(df) < 150:
+        st.warning("이 종목은 시세 데이터가 부족해서(상장 직후 등) 분석할 수 없어요.")
+        st.stop()
     pl = plans.get(code)
-    if not pl:  # 예전 데이터라 판단 결과가 없으면 이 종목만 즉석에서 계산
-        with st.spinner("이 종목의 재무제표를 불러와 매매 판단을 계산하는 중..."):
+    if not pl:  # 미리 계산된 판단이 없으면 이 종목만 즉석에서 계산
+        with st.spinner("이 종목의 재무제표를 불러와 매매 판단을 계산하는 중... (5~10초)"):
             pl = live_plan(code)
+    if not q.empty and r.yf_ticker not in q.index:
+        q1 = live_quotes((r.yf_ticker,))
+        if not q1.empty:
+            q = pd.concat([q, q1])
     price, chg, qtime = quote(r.yf_ticker, df)
     prev = price / (1 + chg) if price and chg is not None else None
 
@@ -381,6 +446,7 @@ with tab_stock:
             for k, v in fd["parts"].items():
                 st.markdown(f"<div class='row'><span>{k}</span><span>{v:.0f}점</span></div>", unsafe_allow_html=True)
             f = results["funds"].get(code, {})
+            _per, _pbr = f.get("per") or pl.get("per"), f.get("pbr") or pl.get("pbr")
 
             def big(x):
                 if x is None or pd.isna(x):
@@ -391,8 +457,8 @@ with tab_stock:
                      ("영업현금흐름(최근 4분기)", big(m.get("ocf_ttm"))), ("잉여현금흐름(최근 4분기)", big(m.get("fcf_ttm"))),
                      ("부채비율(부채/자본)", f"{m['debt_to_equity'] * 100:.0f}%" if m.get("debt_to_equity") is not None else "-"),
                      ("유동비율", f"{m['current_ratio'] * 100:.0f}%" if m.get("current_ratio") is not None else "-"),
-                     ("PER", f"{f['per']:.1f}" if f.get("per") and f["per"] > 0 else "적자" if f.get("per") else "-"),
-                     ("PBR", f"{f['pbr']:.2f}" if f.get("pbr") else "-"),
+                     ("PER", f"{_per:.1f}" if _per and _per > 0 else "적자" if _per else "-"),
+                     ("PBR", f"{_pbr:.2f}" if _pbr else "-"),
                      ("사용한 최근 결산", m.get("last_period") or "-")]
             st.markdown("".join(f"<div class='row'><span class='muted'>{k}</span><span>{v}</span></div>" for k, v in facts),
                         unsafe_allow_html=True)
