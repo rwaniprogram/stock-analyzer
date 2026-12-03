@@ -237,6 +237,26 @@ def stock_label(r):
     return f"{'★ ' if r.watch else ''}{r.name} · {r.code}"
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def live_plan(code: str) -> dict | None:
+    """results 에 매매 판단이 없을 때(예전 데이터) 한 종목만 바로 계산."""
+    from analyzer import data as D2
+    from analyzer import fundamental as F2
+    try:
+        row = uni[uni["code"] == code]
+        rr = row.iloc[0]
+        df_ = prices["prices"][code]
+        idx_ = prices["indices"].get("NASDAQ" if rr["market"] == "NASDAQ" else rr["market"])
+        frame = M.add_indicators(df_, idx_)
+        f = dict(results["funds"].get(code, {}))
+        if "statements" not in f:
+            f.update({k: v for k, v in D2.fetch_fundamentals(rr["yf_ticker"]).items() if f.get(k) is None})
+            f["statements"] = F2.fetch_statements(rr["yf_ticker"])
+        return P.plan_all(row, {code: df_}, {code: frame}, {code: f}, results.get("per_median", {})).get(code)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 codes = [r.code for r in uni.itertuples()]
 labels = {r.code: stock_label(r) for r in uni.itertuples()}
 if "code" not in st.session_state or st.session_state["code"] not in codes:
@@ -301,6 +321,9 @@ with tab_stock:
     r = next(x for x in uni.itertuples() if x.code == code)
     df = prices["prices"][code]
     pl = plans.get(code)
+    if not pl:  # 예전 데이터라 판단 결과가 없으면 이 종목만 즉석에서 계산
+        with st.spinner("이 종목의 재무제표를 불러와 매매 판단을 계산하는 중..."):
+            pl = live_plan(code)
     price, chg, qtime = quote(r.yf_ticker, df)
     prev = price / (1 + chg) if price and chg is not None else None
 
@@ -312,7 +335,8 @@ with tab_stock:
                 f"({(chg or 0) * 100:+.2f}%)</div>", unsafe_allow_html=True)
 
     if not pl:
-        st.info("이 종목은 아직 매매 판단 데이터가 없어요. 다음 전체 갱신 때 계산돼요.")
+        st.info("이 종목의 재무 데이터를 가져오지 못해 매매 판단을 계산하지 못했어요. "
+                "잠시 뒤 다시 열거나, PC 버전이라면 update_once.bat 으로 전체 갱신을 한 번 실행해 주세요.")
     else:
         lv = S.levels(df, r.market, price)  # 실시간 가격 기준으로 매매가 재계산
         act = pl["action"]
